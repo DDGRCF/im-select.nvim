@@ -25,12 +25,23 @@ local defaults = {
     { "ModeChanged", "*:t" }, -- entering terminal mode
   },
   enabled = true,
+  debug = false, -- true or a file path: log every event/query/switch for diagnosing state desyncs
 }
 
 local config = vim.deepcopy(defaults)
 local backend = nil ---@type table?
 local saved = nil ---@type string?
 local group = nil ---@type integer?
+
+---@param msg string
+local function dlog(msg)
+  if not config.debug then
+    return
+  end
+  local path = type(config.debug) == "string" and config.debug or vim.fn.stdpath("state") .. "/im-select.log"
+  local line = ("%.3f [%s] %s\n"):format(vim.uv.now() / 1000, vim.api.nvim_get_mode().mode, msg)
+  pcall(vim.fn.writefile, { line }, path, "a")
+end
 
 ---Resolve the backend from config, detecting once.
 ---@return table?
@@ -62,12 +73,15 @@ function M.save_and_default()
   end
   local current = backend.query()
   if current == "" then
+    dlog("default: query failed (dbus error?)")
     return
   end
   if current == default_im() then
+    dlog(("default: already %s (saved=%s)"):format(current, tostring(saved)))
     return -- already ASCII; keep any pending saved state untouched
   end
   saved = current
+  dlog(("default: save %s, switch to %s"):format(current, default_im()))
   backend.set(default_im())
 end
 
@@ -77,10 +91,15 @@ end
 ---is the root cause of the wrong-state races in other implementations.
 function M.restore()
   if not backend or not saved then
+    dlog(("restore: no-op (backend=%s saved=%s)"):format(tostring(backend ~= nil), tostring(saved)))
     return
   end
-  if backend.query() ~= saved then
+  local current = backend.query()
+  if current ~= saved then
+    dlog(("restore: %s -> %s"):format(current, saved))
     backend.set(saved)
+  else
+    dlog(("restore: already %s"):format(current))
   end
   saved = nil
 end
@@ -88,10 +107,15 @@ end
 ---@param spec string|{[1]:string,[2]:string}
 ---@param callback fun()
 local function make_autocmd(spec, callback)
+  local label = type(spec) == "string" and spec or (spec[1] .. ":" .. spec[2])
+  local function wrapped()
+    dlog("event " .. label)
+    callback()
+  end
   if type(spec) == "string" then
-    vim.api.nvim_create_autocmd(spec, { group = group, callback = callback })
+    vim.api.nvim_create_autocmd(spec, { group = group, callback = wrapped })
   else
-    vim.api.nvim_create_autocmd(spec[1], { group = group, pattern = spec[2], callback = callback })
+    vim.api.nvim_create_autocmd(spec[1], { group = group, pattern = spec[2], callback = wrapped })
   end
 end
 

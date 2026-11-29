@@ -83,6 +83,10 @@ require("im_select").setup({
     "InsertEnter",
     { "ModeChanged", "*:t" },
   },
+
+  -- log every event/query/switch for diagnosing intermittent desyncs:
+  -- debug = true  -> stdpath("state")/im-select.log
+  debug = false,
 })
 ```
 
