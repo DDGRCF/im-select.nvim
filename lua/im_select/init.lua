@@ -1,0 +1,141 @@
+local backends = require("im_select.backends")
+
+---@class im_select.Config
+---@field default_im? string override the backend's default (ASCII) input method
+---@field backend? string|table backend name, or a custom backend table
+---@field default_events? (string|{[1]:string,[2]:string})[] events that switch to the default IM
+---@field restore_events? (string|{[1]:string,[2]:string})[] events that restore the saved IM
+---@field enabled? boolean start enabled (default true)
+
+local M = {}
+
+---Events are plain event names ("InsertLeave") or {event, pattern} tuples
+---for events whose direction matters ("ModeChanged" needs t:* / *:t).
+local defaults = {
+  -- leaving an input context: remember the active IM, switch to ASCII
+  default_events = {
+    "InsertLeave",
+    "CmdlineLeave",
+    "VimEnter",
+    { "ModeChanged", "t:*" }, -- leaving terminal mode (agent terminals!)
+  },
+  -- entering an input context: bring back what the user was typing with
+  restore_events = {
+    "InsertEnter",
+    { "ModeChanged", "*:t" }, -- entering terminal mode
+  },
+  enabled = true,
+}
+
+local config = vim.deepcopy(defaults)
+local backend = nil ---@type table?
+local saved = nil ---@type string?
+local group = nil ---@type integer?
+
+---Resolve the backend from config, detecting once.
+---@return table?
+local function resolve_backend()
+  if type(config.backend) == "table" then
+    local b = config.backend
+    if type(b.query) == "function" and type(b.set) == "function" and type(b.default_im) == "string" then
+      return b
+    end
+    vim.notify("[im-select] custom backend needs query/set/default_im", vim.log.levels.ERROR)
+    return nil
+  end
+  return backends.detect(type(config.backend) == "string" and config.backend or nil)
+end
+
+---The default IM for the active backend, honoring user override.
+---@return string?
+local function default_im()
+  return config.default_im or backend and backend.default_im or nil
+end
+
+---Save the current IM (unless it already is the default) and switch to
+---the default IM. The pending saved state is never clobbered by the
+---default IM itself — that is what makes rapid transitions and chained
+---events (InsertLeave followed by CmdlineLeave) safe.
+function M.save_and_default()
+  if not backend then
+    return
+  end
+  local current = backend.query()
+  if current == "" then
+    return
+  end
+  if current == default_im() then
+    return -- already ASCII; keep any pending saved state untouched
+  end
+  saved = current
+  backend.set(default_im())
+end
+
+---Restore the previously saved IM, if any. Runs synchronously: IM tools
+---cost only a few milliseconds, and blocking here is what makes rapid
+---Esc-then-i sequences deterministic — fire-and-forget async switching
+---is the root cause of the wrong-state races in other implementations.
+function M.restore()
+  if not backend or not saved then
+    return
+  end
+  if backend.query() ~= saved then
+    backend.set(saved)
+  end
+  saved = nil
+end
+
+---@param spec string|{[1]:string,[2]:string}
+---@param callback fun()
+local function make_autocmd(spec, callback)
+  if type(spec) == "string" then
+    vim.api.nvim_create_autocmd(spec, { group = group, callback = callback })
+  else
+    vim.api.nvim_create_autocmd(spec[1], { group = group, pattern = spec[2], callback = callback })
+  end
+end
+
+---@param opts? im_select.Config
+function M.setup(opts)
+  config = vim.tbl_deep_extend("force", vim.deepcopy(defaults), opts or {})
+  backend = resolve_backend()
+  if group then
+    vim.api.nvim_del_augroup_by_id(group)
+    group = nil
+  end
+  if not backend then
+    return -- no usable IM framework on this system; stay silent, health reports it
+  end
+  if not config.enabled then
+    return
+  end
+  group = vim.api.nvim_create_augroup("im_select", { clear = true })
+  for _, spec in ipairs(config.default_events) do
+    make_autocmd(spec, M.save_and_default)
+  end
+  for _, spec in ipairs(config.restore_events) do
+    make_autocmd(spec, M.restore)
+  end
+end
+
+---Clear any pending saved state and forget the backend (used by tests).
+function M.reset()
+  saved = nil
+  backend = nil
+  if group then
+    vim.api.nvim_del_augroup_by_id(group)
+    group = nil
+  end
+end
+
+---Introspection for :checkhealth and tests.
+---@return {backend:string?,saved:string?,default_im:string?}
+function M.state()
+  return {
+    backend = backend and backend.name or nil,
+    saved = saved,
+    default_im = default_im(),
+  }
+end
+
+return M
