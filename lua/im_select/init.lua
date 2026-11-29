@@ -109,6 +109,18 @@ end
 local function make_autocmd(spec, callback)
   local label = type(spec) == "string" and spec or (spec[1] .. ":" .. spec[2])
   local function wrapped()
+    -- Terminal-mode entry borrows insert-mode machinery: pressing i in a
+    -- terminal buffer fires a phantom InsertEnter/InsertLeave pair around the
+    -- real ModeChanged transition. Acting on them produces a burst of
+    -- opposite-direction IM switches within milliseconds, which fcitx/ibus
+    -- cannot process reliably — the input context ends up deactivated while
+    -- still reporting the IM as active (the "shift is dead until Ctrl+Space"
+    -- desync). Terminal buffers have no real insert mode anyway, so insert
+    -- events there are pure noise; ModeChanged covers them completely.
+    if (label == "InsertEnter" or label == "InsertLeave") and vim.bo.buftype == "terminal" then
+      dlog("event " .. label .. " (ignored: terminal buffer)")
+      return
+    end
     dlog("event " .. label)
     callback()
   end

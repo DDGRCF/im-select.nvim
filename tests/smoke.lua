@@ -97,6 +97,19 @@ check("autocmd-driven leave switches", m8.current == "keyboard-us")
 vim.api.nvim_exec_autocmds("InsertEnter", { group = "im_select" })
 check("autocmd-driven enter restores", m8.current == "pinyin")
 
+-- 9. phantom insert events in terminal buffers are ignored (desync regression)
+im_select.reset()
+local m9, b9 = mock("keyboard-us")
+im_select.setup({ backend = b9 })
+m9.current = "pinyin"
+vim.cmd("enew")
+vim.fn.termopen("cat") -- real terminal buffer: buftype cannot be faked
+vim.api.nvim_exec_autocmds("InsertLeave", { group = "im_select" })
+check("terminal InsertLeave ignored", m9.current == "pinyin" and im_select.state().saved == nil)
+vim.cmd("enew") -- back to a normal buffer
+vim.api.nvim_exec_autocmds("InsertLeave", { group = "im_select" })
+check("normal-buffer InsertLeave still acts", m9.current == "keyboard-us" and im_select.state().saved == "pinyin")
+
 im_select.reset()
 print(failures == 0 and "ALL PASS" or ("FAILURES: " .. failures))
 if failures == 0 then vim.cmd("qall!") else vim.cmd("cquit") end
